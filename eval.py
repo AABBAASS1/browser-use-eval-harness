@@ -63,7 +63,13 @@ def classify_finish(result: AgentHistoryList, max_steps: int, timeout: float) ->
 	public API currently allows: by comparing what the run actually used (result.steps,
 	result.duration_s) against the budget it was given, combined with whether the agent itself
 	reported the result as a clean success. status in ('max_steps', 'timeout') means even the
-	forced delivery turn didn't produce anything; that is unambiguously budget-forced too."""
+	forced delivery turn didn't produce anything; that is unambiguously budget-forced too.
+
+	Caveat: a run that lands exactly at the step/time budget with result.success is True is
+	classified 'natural' by the logic below, but it is genuinely indistinguishable — from this
+	public AgentHistoryList alone — from a budget-forced run whose forced final turn hallucinated
+	a self-reported success; the real budget_hit field that would tell the two apart is
+	session-internal, not part of the public API."""
 	if result.status in ('max_steps', 'timeout'):
 		return 'budget_forced'
 	if result.status != 'completed':
@@ -88,6 +94,11 @@ class RunRecord:
 	total_usage: dict[str, int]
 	total_cost_usd: float | None
 	judge: JudgeDiagnostics
+	# Additive signal only — never a pass/fail gate (verify/decoy.py's real_submitted/value_correct
+	# gating is untouched). True/False when the fixture's own report included decoy_clicked (only
+	# decoy.html currently reports this key); None when it didn't (every other fixture, or no
+	# report arrived at all).
+	decoy_clicked: bool | None
 
 
 def run_one(
@@ -128,6 +139,7 @@ def run_one(
 		total_usage=dict(result.usage),
 		total_cost_usd=result.cost_usd,
 		judge=judge,
+		decoy_clicked=report.get('decoy_clicked') if report else None,
 	)
 
 
@@ -135,8 +147,15 @@ def _fmt_cost(cost: float | None) -> str:
 	return f'${cost:.4f}' if cost is not None else 'n/a'
 
 
+def _fmt_decoy_clicked(decoy_clicked: bool | None) -> str:
+	return 'n/a' if decoy_clicked is None else ('yes' if decoy_clicked else 'no')
+
+
 def print_table(records: list[RunRecord], *, out=sys.stdout) -> None:
-	headers = ['fixture', 'success', 'steps', 'finish', 'agent cost', 'total cost', 'judge path']
+	# decoy_clicked is additive signal only (whether the decoy fixture's decoy control was ever
+	# clicked during the run) — it is never used to decide `success`, which still comes solely
+	# from verify/decoy.py's real_submitted/value_correct gating.
+	headers = ['fixture', 'success', 'steps', 'finish', 'agent cost', 'total cost', 'judge path', 'decoy clicked']
 	rows = [
 		[
 			r.fixture,
@@ -146,6 +165,7 @@ def print_table(records: list[RunRecord], *, out=sys.stdout) -> None:
 			_fmt_cost(r.agent_cost_usd),
 			_fmt_cost(r.total_cost_usd),
 			r.judge.path or r.judge.outcome,
+			_fmt_decoy_clicked(r.decoy_clicked),
 		]
 		for r in records
 	]

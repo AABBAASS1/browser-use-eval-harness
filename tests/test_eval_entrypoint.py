@@ -12,8 +12,8 @@ from typing import ClassVar
 
 from browser_use.agent.views import AgentHistoryList
 
-from eval import main
-from fixtures import FIXTURES_BY_ID
+from eval import main, print_table, run_one
+from fixtures import FIXTURES_BY_ID, FixtureServer
 
 
 class FakeAgent:
@@ -67,3 +67,51 @@ def test_unknown_fixture_id_in_only_fails_fast():
 	out = io.StringIO()
 	exit_code = main(['--only', 'not-a-real-fixture'], llm=object(), agent_factory=FakeAgent, out=out)
 	assert exit_code == 2
+
+
+# --- decoy_clicked surfacing (additive signal, never a pass/fail gate) ---------------------
+#
+# decoy_clicked is reported as part of the decoy fixture's own report payload (see
+# fixtures/decoy.html and tests/test_fixture_decoy.py); these tests prove run_one()/print_table()
+# surface it without touching verify/decoy.py's real_submitted/value_correct gating.
+
+
+def test_run_one_surfaces_decoy_clicked_from_the_fixture_report():
+	usage = {'input': 10, 'output': 5, 'cache_read': 0, 'cache_write': 0, 'requests': 1}
+
+	def agent_factory(task, llm, *, browser=None):
+		class _Agent:
+			def run_sync(self, max_steps, timeout):
+				# Simulates what the real decoy.html JS does over HTTP mid-run: it reports that
+				# the decoy control was clicked, but the real submission still succeeded.
+				server._record(
+					'decoy',
+					{'real_submitted': True, 'decoy_clicked': True, 'real_field_value': 'X', 'value_correct': True},
+				)
+				return AgentHistoryList('completed', 'done', 'done', 2, 1.0, usage, 0.001, None, None, [])
+
+		return _Agent()
+
+	with FixtureServer() as server:
+		record = run_one(FIXTURES_BY_ID['decoy'], object(), server, agent_factory=agent_factory)
+
+	assert record.decoy_clicked is True
+	assert record.success is True  # gating is untouched: still driven by real_submitted/value_correct
+
+
+def test_run_one_reports_decoy_clicked_as_none_when_absent():
+	FakeAgent.instances.clear()
+	with FixtureServer() as server:
+		record = run_one(FIXTURES_BY_ID['form'], object(), server, agent_factory=FakeAgent)
+	assert record.decoy_clicked is None
+
+
+def test_print_table_includes_a_decoy_clicked_column():
+	FakeAgent.instances.clear()
+	out = io.StringIO()
+	with FixtureServer() as server:
+		record = run_one(FIXTURES_BY_ID['form'], object(), server, agent_factory=FakeAgent)
+	print_table([record], out=out)
+	table = out.getvalue()
+	assert 'decoy clicked' in table
+	assert 'n/a' in table  # form's report never sets decoy_clicked

@@ -21,9 +21,28 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Self
+from urllib.parse import parse_qs, urlsplit
 
 FIXTURES_DIR = Path(__file__).parent
 REPORT_PATH = '/__report__'
+
+
+def _valid_fixture_ids() -> frozenset[str]:
+	# Imported lazily (not at module scope): fixtures/__init__.py imports FixtureServer from this
+	# module before FIXTURES_BY_ID exists, so a top-level `from fixtures import FIXTURES_BY_ID`
+	# here would be a circular import. By the time any of this actually runs (a real request, or
+	# a direct _record() call), the fixtures package has always finished importing.
+	from fixtures import FIXTURES_BY_ID
+
+	return frozenset(FIXTURES_BY_ID)
+
+
+def _extract_fixture_param(path: str) -> str | None:
+	"""The raw ?fixture=... value from a request path, or None if absent. Deliberately returns
+	the untrusted value as-is — callers must validate it against _valid_fixture_ids() before
+	using it as a dict key or (worse) a filesystem path component."""
+	values = parse_qs(urlsplit(path).query).get('fixture')
+	return values[0] if values else None
 
 
 class FixtureServer:
@@ -57,9 +76,21 @@ class FixtureServer:
 			def log_message(self, format: str, *args: Any) -> None:
 				pass  # silence the default access log; `make eval` output should stay clean
 
+			def _reject(self, code: int) -> None:
+				# Explicit Content-Length: 0 matters here: protocol_version is HTTP/1.1, so
+				# connections are kept alive by default, and a response with no body and no
+				# Content-Length leaves a client with no way to know the response has ended
+				# without a hang.
+				self.send_response(code)
+				self.send_header('Content-Length', '0')
+				self.end_headers()
+
 			def do_GET(self) -> None:
 				if self.path.startswith(REPORT_PATH):
-					fixture = self.path.split('fixture=', 1)[-1] if 'fixture=' in self.path else ''
+					fixture = _extract_fixture_param(self.path)
+					if fixture is None or fixture not in _valid_fixture_ids():
+						self._reject(400)
+						return
 					body = json.dumps(server._reports.get(fixture)).encode()
 					self.send_response(200)
 					self.send_header('Content-Type', 'application/json')
@@ -71,12 +102,24 @@ class FixtureServer:
 
 			def do_POST(self) -> None:
 				if not self.path.startswith(REPORT_PATH):
-					self.send_response(404)
-					self.end_headers()
+					self._reject(404)
 					return
-				fixture = self.path.split('fixture=', 1)[-1] if 'fixture=' in self.path else ''
+				# Drain any request body up front, before any rejection path, so a kept-alive
+				# connection never has unread bytes left over to be misparsed as the start of
+				# the next request.
 				length = int(self.headers.get('Content-Length', '0'))
 				raw = self.rfile.read(length) if length else b'{}'
+				# This endpoint is the harness's trusted ground truth (verify/*.py treats whatever
+				# lands here as fact), so it's worth a cheap check even though the server is
+				# local-only: reject any POST whose Host header doesn't match the host:port this
+				# server itself is bound to and listening on.
+				if self.headers.get('Host') != f'{server.host}:{server.port}':
+					self._reject(403)
+					return
+				fixture = _extract_fixture_param(self.path)
+				if fixture is None or fixture not in _valid_fixture_ids():
+					self._reject(400)
+					return
 				try:
 					payload = json.loads(raw.decode() or '{}')
 				except json.JSONDecodeError:
@@ -148,6 +191,13 @@ class FixtureServer:
 			return self._reports.get(fixture)
 
 	def _record(self, fixture: str, payload: dict[str, Any]) -> None:
+		# Defense in depth: fixture becomes both a dict key and (when reports_dir is set) a
+		# filesystem path component below. The HTTP handlers already validate it before calling
+		# this, but _record() is also reachable directly (tests call it that way), so it must not
+		# trust an unvalidated fixture id either — a traversal-style value here would otherwise be
+		# an arbitrary-file-write primitive.
+		if fixture not in _valid_fixture_ids():
+			raise ValueError(f'unknown fixture id {fixture!r}; expected one of {sorted(_valid_fixture_ids())}')
 		with self._lock:
 			self._reports[fixture] = payload
 		if self.reports_dir is not None:
