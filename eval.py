@@ -151,19 +151,49 @@ def _fmt_decoy_clicked(decoy_clicked: bool | None) -> str:
 	return 'n/a' if decoy_clicked is None else ('yes' if decoy_clicked else 'no')
 
 
+def _fmt_latency(duration_s: float) -> str:
+	return f'{duration_s:.1f}s'
+
+
+def _fmt_tokens(usage: dict[str, int]) -> str:
+	# Usage keys are 'input'/'output'/'cache_read'/'cache_write'/'requests' (browser_use 1.0's
+	# Usage dict, see agent/views.py) — total tokens is input + output, per its own ALTERNATIVES
+	# guidance for the removed 0.x `total_tokens` attribute.
+	return str(usage.get('input', 0) + usage.get('output', 0))
+
+
 def print_table(records: list[RunRecord], *, out=sys.stdout) -> None:
 	# decoy_clicked is additive signal only (whether the decoy fixture's decoy control was ever
 	# clicked during the run) — it is never used to decide `success`, which still comes solely
 	# from verify/decoy.py's real_submitted/value_correct gating.
-	headers = ['fixture', 'success', 'steps', 'finish', 'agent cost', 'total cost', 'judge path', 'decoy clicked']
+	#
+	# latency and agent/total tokens are here because RFC #5057 explicitly asks for "steps,
+	# latency, and token usage per run" — both were already captured in RunRecord
+	# (duration_s, agent_usage, total_usage) but weren't surfaced in this table.
+	headers = [
+		'fixture',
+		'success',
+		'steps',
+		'finish',
+		'latency',
+		'agent cost',
+		'total cost',
+		'agent tok',
+		'total tok',
+		'judge path',
+		'decoy clicked',
+	]
 	rows = [
 		[
 			r.fixture,
 			'yes' if r.success else 'no',
 			str(r.steps),
 			r.finish_reason,
+			_fmt_latency(r.duration_s),
 			_fmt_cost(r.agent_cost_usd),
 			_fmt_cost(r.total_cost_usd),
+			_fmt_tokens(r.agent_usage),
+			_fmt_tokens(r.total_usage),
 			r.judge.path or r.judge.outcome,
 			_fmt_decoy_clicked(r.decoy_clicked),
 		]
