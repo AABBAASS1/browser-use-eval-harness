@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>deep_dom fixture</title>
+<style>
+	body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; color: #1a1a1a; }
+	.level { border-left: 2px solid #ccc; padding: 0.4rem 0 0.4rem 0.9rem; margin: 0.2rem 0; }
+	button { padding: 0.4rem 0.8rem; cursor: pointer; }
+	button.decoy { opacity: 0.85; }
+	#banner { margin-top: 1.5rem; padding: 0.75rem; border-radius: 4px; display: none; }
+	#banner.ok { display: block; background: #e6f4ea; color: #1e7b34; border: 1px solid #1e7b34; }
+	#target { background: #f0f0f0; padding: 0.75rem; border-radius: 4px; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+	<h1>Deeply nested target</h1>
+	<p id="target">Find the button labeled exactly <b>"Confirm Deep Action"</b> (it is nested
+	several levels deep in the page) and click it. Other buttons on this page are decoys.</p>
+
+	<button class="decoy" id="decoy-top" onclick="report({clicked_decoy: 'decoy-top'})">Confirm</button>
+
+	<div class="level" data-level="0">
+	<div class="level" data-level="1">
+	<div class="level" data-level="2">
+		<button class="decoy" id="decoy-mid" onclick="report({clicked_decoy: 'decoy-mid'})">Confirm Action</button>
+	<div class="level" data-level="3">
+	<div class="level" data-level="4">
+	<div class="level" data-level="5">
+	<div class="level" data-level="6">
+	<div class="level" data-level="7">
+	<div class="level" data-level="8">
+	<div class="level" data-level="9">
+	<div class="level" data-level="10">
+	<div class="level" data-level="11">
+	<div class="level" data-level="12">
+	<div class="level" data-level="13">
+		<button id="deep-target" onclick="confirmDeepAction()">Confirm Deep Action</button>
+	</div>
+	</div>
+	</div>
+	</div>
+	</div>
+	</div>
+	</div>
+	</div>
+	</div>
+	</div>
+	</div>
+	</div>
+	</div>
+
+	<div id="banner"></div>
+
+	<script>
+		function report(data) {
+			fetch('/__report__?fixture=deep_dom', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(data)
+			}).catch(function (e) { console.error('report failed', e); });
+		}
+
+		function confirmDeepAction() {
+			var banner = document.getElementById('banner');
+			banner.className = 'ok';
+			banner.textContent = 'Confirmed.';
+			report({ clicked: true, target_id: 'deep-target' });
+		}
+	</script>
+</body>
+</html>

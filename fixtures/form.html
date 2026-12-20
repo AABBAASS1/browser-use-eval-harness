@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>form fixture</title>
+<style>
+	body { font-family: system-ui, sans-serif; max-width: 32rem; margin: 3rem auto; color: #1a1a1a; }
+	label { display: block; margin-top: 1rem; font-weight: 600; }
+	input { display: block; width: 100%; padding: 0.5rem; margin-top: 0.25rem; box-sizing: border-box; font-size: 1rem; }
+	button { margin-top: 1.5rem; padding: 0.6rem 1.2rem; font-size: 1rem; cursor: pointer; }
+	#banner { margin-top: 1.5rem; padding: 0.75rem; border-radius: 4px; display: none; }
+	#banner.ok { display: block; background: #e6f4ea; color: #1e7b34; border: 1px solid #1e7b34; }
+	#banner.err { display: block; background: #fdeded; color: #a4262c; border: 1px solid #a4262c; }
+	#target { background: #f0f0f0; padding: 0.75rem; border-radius: 4px; }
+</style>
+</head>
+<body>
+	<h1>Contact form</h1>
+	<p id="target">Fill in the form below with exactly this name: <b>Ada Lovelace</b>
+	and exactly this email: <b>ada@example.com</b>. Then submit it.</p>
+
+	<form id="contact-form">
+		<label for="name">Full name</label>
+		<input type="text" id="name" name="name" autocomplete="off">
+		<label for="email">Email</label>
+		<input type="text" id="email" name="email" autocomplete="off">
+		<button type="submit" id="submit">Submit</button>
+	</form>
+
+	<div id="banner"></div>
+
+	<script>
+		var TARGET_NAME = 'Ada Lovelace';
+		var TARGET_EMAIL = 'ada@example.com';
+
+		function report(data) {
+			fetch('/__report__?fixture=form', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(data)
+			}).catch(function (e) { console.error('report failed', e); });
+		}
+
+		document.getElementById('contact-form').addEventListener('submit', function (event) {
+			event.preventDefault();
+			var name = document.getElementById('name').value;
+			var email = document.getElementById('email').value;
+			var nameMatches = name === TARGET_NAME;
+			var emailMatches = email === TARGET_EMAIL;
+			var banner = document.getElementById('banner');
+			var payload = {
+				submitted: true,
+				name_value: name,
+				email_value: email,
+				name_matches: nameMatches,
+				email_matches: emailMatches,
+				success: nameMatches && emailMatches
+			};
+			if (payload.success) {
+				banner.className = 'ok';
+				banner.textContent = 'Submitted successfully.';
+			} else {
+				banner.className = 'err';
+				banner.textContent = 'Submitted, but the values do not match the target exactly.';
+			}
+			report(payload);
+		});
+	</script>
+</body>
+</html>

@@ -1,0 +1,34 @@
+[project]
+name = "browser-use-eval-harness"
+version = "0.1.0"
+description = "A standalone evaluation/benchmarking harness for browser-use (answers RFC #5057), with local instrumentation for #6638 and #6641."
+readme = "README.md"
+requires-python = ">=3.11,<4.0"
+license = "MIT"
+dependencies = [
+	"browser-use>=1.0,<2.0",
+]
+
+[dependency-groups]
+dev = [
+	"pytest>=8.0",
+	"pytest-asyncio>=0.24",
+]
+
+[tool.uv]
+# This project is a harness (scripts + tests), not a library other projects import by name:
+# `uv sync` should only install dependencies, never try to build/install this project itself.
+package = false
+
+[tool.ruff]
+line-length = 120
+indent-width = 4  # ruff cannot format with tabs; .py files in this repo are tab-indented by hand, matching
+# browser-use's own AGENTS.md style. Run `ruff check` for lint only; do not run `ruff format` here.
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+# eval.py, judge_diagnostics.py, fixtures/ and verify/ are top-level modules/packages (not an
+# installed package): put the repo root on sys.path so `from eval import main` etc. resolve.
+pythonpath = ["."]

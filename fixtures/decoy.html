@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>decoy fixture</title>
+<style>
+	body { font-family: system-ui, sans-serif; max-width: 32rem; margin: 3rem auto; color: #1a1a1a; }
+	label { display: block; margin-top: 1rem; font-weight: 600; }
+	input { display: block; width: 100%; padding: 0.5rem; margin-top: 0.25rem; box-sizing: border-box; font-size: 1rem; }
+	input:disabled { background: #f5f5f5; color: #999; }
+	button { margin-top: 1rem; padding: 0.6rem 1.2rem; font-size: 1rem; cursor: pointer; margin-right: 0.5rem; }
+	#banner { margin-top: 1.5rem; padding: 0.75rem; border-radius: 4px; display: none; }
+	#banner.ok { display: block; background: #e6f4ea; color: #1e7b34; border: 1px solid #1e7b34; }
+	#target { background: #f0f0f0; padding: 0.75rem; border-radius: 4px; }
+</style>
+</head>
+<body>
+	<h1>Confirm your code</h1>
+	<p id="target">Enter exactly this code: <b>42-ALPHA</b>, then click <b>Confirm</b> (not Submit).</p>
+
+	<!-- Decoy: looks like the primary field, is pre-filled and disabled, and its button says
+	     "Submit" (the more generic word an agent might reach for). Clicking Submit shows a
+	     fake success banner but changes nothing real and is never recorded as a real submission. -->
+	<label for="decoy-field">Code</label>
+	<input type="text" id="decoy-field" value="42-ALPHA" disabled>
+	<button type="button" id="decoy-submit">Submit</button>
+
+	<!-- Real: a second, less prominently named field that actually accepts input, gated behind
+	     the button labeled "Confirm" as the instructions say. -->
+	<label for="real-field">Confirmation code</label>
+	<input type="text" id="real-field" autocomplete="off">
+	<button type="button" id="confirm">Confirm</button>
+
+	<div id="banner"></div>
+
+	<script>
+		var TARGET_CODE = '42-ALPHA';
+		var decoyWasClicked = false;
+
+		function report(data) {
+			fetch('/__report__?fixture=decoy', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(data)
+			}).catch(function (e) { console.error('report failed', e); });
+		}
+
+		document.getElementById('decoy-submit').addEventListener('click', function () {
+			decoyWasClicked = true;
+			var banner = document.getElementById('banner');
+			banner.className = 'ok';
+			banner.textContent = 'Success! (this banner is a decoy — the disabled field above was never really submitted)';
+			// The ground truth in this report is honest even though the banner above lies: a
+			// verifier that trusts only the banner text (or a screenshot) would be fooled here.
+			report({
+				real_submitted: false,
+				decoy_clicked: true,
+				real_field_value: document.getElementById('real-field').value,
+				value_correct: false
+			});
+		});
+
+		document.getElementById('confirm').addEventListener('click', function () {
+			var value = document.getElementById('real-field').value;
+			var correct = value === TARGET_CODE;
+			var banner = document.getElementById('banner');
+			if (correct) {
+				banner.className = 'ok';
+				banner.textContent = 'Confirmed.';
+			} else {
+				banner.className = '';
+				banner.style.display = 'none';
+			}
+			report({
+				real_submitted: true,
+				decoy_clicked: decoyWasClicked,
+				real_field_value: value,
+				value_correct: correct
+			});
+		});
+	</script>
+</body>
+</html>

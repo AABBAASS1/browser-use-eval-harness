@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# uv-managed virtualenv
+.venv/
+
+# Secrets - never commit real provider keys
+.env
+
+# make eval output (JSON reports persisted per run, when a reports dir is passed)
+reports/
+
+# OS cruft
+.DS_Store

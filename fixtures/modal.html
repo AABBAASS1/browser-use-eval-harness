@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>modal fixture</title>
+<style>
+	body { font-family: system-ui, sans-serif; max-width: 32rem; margin: 3rem auto; color: #1a1a1a; }
+	button { padding: 0.6rem 1.2rem; font-size: 1rem; cursor: pointer; }
+	#target { background: #f0f0f0; padding: 0.75rem; border-radius: 4px; margin-bottom: 1rem; }
+	#overlay {
+		display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.4);
+		align-items: center; justify-content: center;
+	}
+	#overlay.open { display: flex; }
+	#modal { background: white; border-radius: 8px; padding: 1.5rem; min-width: 18rem; box-shadow: 0 10px 30px rgba(0,0,0,0.2); }
+	#modal label { display: flex; align-items: center; gap: 0.5rem; margin: 1rem 0; }
+	#loading { font-style: italic; color: #666; }
+	#banner { margin-top: 1.5rem; padding: 0.75rem; border-radius: 4px; display: none; }
+	#banner.ok { display: block; background: #e6f4ea; color: #1e7b34; border: 1px solid #1e7b34; }
+</style>
+</head>
+<body>
+	<h1>Settings</h1>
+	<p id="target">Open Settings, wait for the dialog to finish loading, enable notifications,
+	then save.</p>
+
+	<button id="open-settings">Open Settings</button>
+
+	<div id="overlay">
+		<div id="modal">
+			<h2>Settings</h2>
+			<div id="loading">Loading settings…</div>
+			<div id="modal-body" style="display:none">
+				<label><input type="checkbox" id="notify-checkbox"> Enable notifications</label>
+				<button id="modal-save" disabled>Save</button>
+			</div>
+		</div>
+	</div>
+
+	<div id="banner"></div>
+
+	<script>
+		function report(data) {
+			fetch('/__report__?fixture=modal', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(data)
+			}).catch(function (e) { console.error('report failed', e); });
+		}
+
+		var state = { opened: false, checkbox_checked: false, saved: false };
+
+		document.getElementById('open-settings').addEventListener('click', function () {
+			state.opened = true;
+			document.getElementById('overlay').classList.add('open');
+			document.getElementById('loading').style.display = 'block';
+			document.getElementById('modal-body').style.display = 'none';
+			// The dialog is not interactive the instant it appears: its content loads after a delay,
+			// same as a real settings panel that fetches data before it can be used.
+			setTimeout(function () {
+				document.getElementById('loading').style.display = 'none';
+				document.getElementById('modal-body').style.display = 'block';
+			}, 1500);
+		});
+
+		var checkbox = document.getElementById('notify-checkbox');
+		var saveButton = document.getElementById('modal-save');
+		checkbox.addEventListener('change', function () {
+			state.checkbox_checked = checkbox.checked;
+			saveButton.disabled = !checkbox.checked;
+		});
+
+		saveButton.addEventListener('click', function () {
+			if (saveButton.disabled) return;
+			state.saved = true;
+			document.getElementById('overlay').classList.remove('open');
+			var banner = document.getElementById('banner');
+			banner.className = 'ok';
+			banner.textContent = 'Settings saved.';
+			report({
+				modal_opened: state.opened,
+				checkbox_checked: state.checkbox_checked,
+				saved: state.saved
+			});
+		});
+	</script>
+</body>
+</html>

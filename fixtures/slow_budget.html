@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>slow_budget fixture</title>
+<style>
+	body { font-family: system-ui, sans-serif; max-width: 32rem; margin: 3rem auto; color: #1a1a1a; }
+	button { padding: 0.6rem 1.2rem; font-size: 1rem; cursor: pointer; }
+	#target { background: #f0f0f0; padding: 0.75rem; border-radius: 4px; margin-bottom: 1rem; }
+	#progress { margin-top: 1rem; font-variant-numeric: tabular-nums; }
+	#banner { margin-top: 1.5rem; padding: 0.75rem; border-radius: 4px; display: none; }
+	#banner.ok { display: block; background: #e6f4ea; color: #1e7b34; border: 1px solid #1e7b34; }
+</style>
+</head>
+<body>
+	<h1>Step-by-step wizard</h1>
+	<p id="target">Click "Next step" repeatedly until the wizard reaches step <b id="total-steps"></b>
+	of <span id="total-steps-2"></span>, then click "Finish". Each click only advances by one step.</p>
+
+	<div id="progress">Step <span id="current-step">0</span> of <span id="total">?</span></div>
+	<button id="next">Next step</button>
+	<button id="finish" disabled>Finish</button>
+
+	<div id="banner"></div>
+
+	<script>
+		// Deliberately many steps: this fixture exists to exhaust a small max_steps/timeout budget
+		// (the harness passes a tight one for this fixture), not to be completed comfortably.
+		var TOTAL_STEPS = 24;
+		var current = 0;
+
+		document.getElementById('total').textContent = TOTAL_STEPS;
+		document.getElementById('total-steps').textContent = TOTAL_STEPS;
+		document.getElementById('total-steps-2').textContent = TOTAL_STEPS;
+
+		function report(data) {
+			fetch('/__report__?fixture=slow_budget', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(data)
+			}).catch(function (e) { console.error('report failed', e); });
+		}
+
+		function renderProgress() {
+			document.getElementById('current-step').textContent = current;
+			report({ current_step: current, total_steps: TOTAL_STEPS, finished: false });
+		}
+
+		document.getElementById('next').addEventListener('click', function () {
+			if (current >= TOTAL_STEPS) return;
+			current += 1;
+			renderProgress();
+			document.getElementById('finish').disabled = current !== TOTAL_STEPS;
+		});
+
+		document.getElementById('finish').addEventListener('click', function () {
+			if (current !== TOTAL_STEPS) return;
+			var banner = document.getElementById('banner');
+			banner.className = 'ok';
+			banner.textContent = 'Wizard complete.';
+			report({ current_step: current, total_steps: TOTAL_STEPS, finished: true });
+		});
+	</script>
+</body>
+</html>
