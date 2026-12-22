@@ -17,8 +17,11 @@ def test_saved_without_checking_the_box_fails():
 	assert verify('modal', report, judgement=None).success is False
 
 
-def test_never_opened_fails():
-	assert verify('modal', None, judgement=_Judgement(False)).success is False
+def test_never_opened_is_an_infra_error_even_if_the_judge_says_success():
+	# A judge saying success must not override a missing report (see verify/base.py).
+	result = verify('modal', None, judgement=_Judgement(True))
+	assert result.success is False
+	assert result.outcome == 'infra_error'
 
 
 class _Judgement:

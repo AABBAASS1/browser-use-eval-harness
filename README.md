@@ -1,17 +1,18 @@
 # browser-use eval harness
 
 A standalone evaluation harness for [browser-use](https://github.com/browser-use/browser-use):
-five local fixtures, a verifier that checks deterministic DOM state before it ever asks an LLM,
-and two small instrumentation layers that recover information browser-use's public API does not
-currently expose about budget-forced completions and judge cost.
+five local fixtures, a verifier that lets deterministic DOM state override the judge's own
+verdict whenever ground truth is available, and two small instrumentation layers that recover
+information browser-use's public API does not currently expose about budget-forced completions
+and judge cost.
 
 This exists to answer three specific, real things in the browser-use repo, not a hypothetical:
 
 - **[RFC #5057](https://github.com/browser-use/browser-use/issues/5057)** — "Standardized
   Evaluation/Benchmarking Harness." As of writing it has no real implementation, just links to
   third-party benchmark sites. This repo is a working answer to it: fixtures you can run offline,
-  a harness that scores them, and — the RFC's own stated goal — deterministic verification
-  that runs before any LLM judging.
+  a harness that scores them, and — the RFC's own stated goal — deterministic ground truth that
+  decides the verdict whenever it's available, ahead of the judge's own guess.
 - **[#6638](https://github.com/browser-use/browser-use/issues/6638)** — `AgentHistoryList`
   doesn't cleanly expose whether a run finished because the task was done or only because the
   step/time budget ran out and the agent was forced to deliver something. `eval.classify_finish()`
@@ -33,31 +34,37 @@ source; a different installed version may have moved them, in which case
 `judge_diagnostics.JudgeDiagnosticsRecorder.start()` raises `AttributeError` immediately rather
 than silently capturing nothing.
 
-## Design: deterministic verification first, judge as fallback
+## Design: deterministic verification decides, the judge is kept honest, not consulted
 
-This is the RFC's own stated thesis, and it's load-bearing here, not just a sentence in this
-README:
+RFC #5057's thesis is "deterministic verification first, judge as fallback." An earlier version
+of this README claimed `verify()` only invokes the judge when a deterministic check can't settle
+a run — that was wrong, and worth stating plainly rather than quietly fixing: `Agent(judge=True)`
+is browser-use's own default, and its `_judge()` runs unconditionally inside `Agent.run()`,
+*before* `eval.py` ever calls `verify()`. `verify()` never controlled whether the judge ran, only
+which verdict it trusts. Corrected:
 
 ```
 verify/base.py:  verify(fixture_id, report, judgement)
-                     outcome = checkers[fixture_id](report)   # zero LLM calls
-                     if outcome is not None: return outcome   # settled deterministically
-                     return judgement.success                 # only now, a judge verdict
+                     outcome = checkers[fixture_id](report)   # the only thing that decides success
+                     if outcome is not None: return outcome   # a report arrived; deterministic wins
+                     return infra_error                       # no report; judgement is NOT trusted
 ```
 
 Each fixture's own JavaScript decides, by inspecting its own DOM after the agent acts, whether
 the task was actually done — a specific input's value, a success banner's *actual* backing state
 (not just its text), a disabled/hidden field left untouched — and reports that as structured JSON
 to a tiny local server (`fixtures/server.py`). `verify/<fixture>.py` reads that report and returns
-`True`, `False`, or `None` ("I genuinely can't tell — no report ever arrived"). Only `None` reaches
-a judge, and the judge used is browser-use's own built-in one (`Agent(judge=True)`, the default) —
-`result.judgement.success` — rather than a second, separate LLM call from the harness.
+`True` or `False` when it can, `None` when no report ever arrived at all.
 
-The `decoy` fixture exists specifically to test this ordering: clicking its decoy button shows a
-real, visible "Success!" banner in the page, but the report that same click sends is honest about
-the fact that nothing real happened (`real_submitted: false`). `verify/decoy.py` never looks at
-the banner — only at the ground-truth fields the page's own JS computed about its own DOM. A judge
-that only saw a screenshot could be fooled by that banner; the deterministic check cannot be.
+**Honestly: no fixture here currently needs the judge to decide anything.** All five checkers are
+fully deterministic once a report exists; `None` only ever means "no report," not "ambiguous."
+Trusting `result.judgement.success` in that situation would mean trusting a judge that saw a
+screenshot over the complete absence of ground truth — exactly what the `decoy` fixture exists to
+show is unsafe (its decoy button paints a real "Success!" banner while honestly reporting
+`real_submitted: false`; `verify/decoy.py` never looks at the banner, only at that ground-truth
+field). So a missing report is an `infra_error`, not a judge hand-off, and the judge's verdict is
+still captured in the output table for comparison, but never decides `success`. See
+`verify/base.py`'s module docstring for the full reasoning.
 
 ## Fixtures
 
@@ -131,20 +138,26 @@ make eval      # needs one real provider key — see below
 
 ### A sample `make eval` table
 
+**This is illustrative, hand-written data in the real column format — not a live run.** See
+"Running a real demo" just below for the one thing this repo has not yet done.
+
 ```
-fixture      success  steps  finish          agent cost  total cost  judge path
------------  -------  -----  --------------  ----------  ----------  ----------
-form         yes      3      natural         $0.0021     $0.0028     cached
-deep_dom     yes      5      natural         $0.0034     $0.0041     cached
-modal        yes      4      natural         $0.0029     $0.0036     cached
-slow_budget  no       4      budget_forced   $0.0018     $0.0018     disabled
-decoy        yes      3      natural         $0.0022     $0.0030     cached
+fixture      success  steps  finish*        latency  agent cost  total cost  agent tok  total tok  judge path  decoy clicked
+-----------  -------  -----  -------------  -------  ----------  ----------  ---------  ---------  ----------  -------------
+form         yes      3      natural        4.2s     $0.0021     $0.0028     850        1120       cached      n/a
+deep_dom     yes      5      natural        6.1s     $0.0034     $0.0041     1200       1510       cached      n/a
+modal        yes      4      natural        5.5s     $0.0029     $0.0036    1050        1340       cached      n/a
+slow_budget  no       4      budget_forced  18.7s    $0.0018     $0.0024     700        920        cached      n/a
+decoy        yes      3      natural        4.8s     $0.0022     $0.0030     880        1150       cached      yes
+* finish: inferred from public fields (steps/duration vs budget), not a dedicated field
+  browser-use exposes — see eval.classify_finish() for the one documented ambiguity.
 ```
 
-(Real numbers depend on the model you point it at; `slow_budget`'s `judge path` is `disabled`
-in this example because `Agent(judge=True)` only judges runs that took at least one step and
-built a model — see `_judge()`'s own guard clause, mirrored in `JudgeDiagnosticsRecorder`'s
-`'skipped'` outcome for the case where it *did* take steps but still didn't run.)
+Every row's `judge path` is `cached` here, deliberately: `Agent(judge=True)` is browser-use's own
+default and nothing in `eval.py` disables it, so `_judge()` runs on every run that takes at least
+one step and builds a model (see `_judge()`'s own guard clause) — including `slow_budget`'s
+budget-forced run. A `disabled` or `skipped` judge path would mean `Agent(judge=False)` was passed
+or the run never got as far as taking a step; neither happens anywhere in this harness today.
 
 ### Running a real demo (needs an API key — not run by the test suite)
 
@@ -170,14 +183,18 @@ None of `tests/` calls a model provider, needs a browser, or costs anything to r
 
 - `tests/test_fixture_*.py` (5 files, one per fixture) exercise `verify/*.py` directly against
   representative fixture reports (the same JSON shape the real fixture's JS sends), covering both
-  the deterministic-success and deterministic-failure cases, plus the "no report arrived, fall
-  back to the judge" path.
+  the deterministic-success and deterministic-failure cases, plus "no report arrived" — which is
+  an `infra_error`, provably untouched by whatever the judge says, not a hand-off to it.
 - `tests/test_fixture_server.py` starts the real `FixtureServer` and does plain HTTP requests
   against it (static file serving, the report round trip) — still no browser.
 - `tests/test_judge_diagnostics.py` runs browser-use's real, unmodified `Agent._judge()` against
   a minimal duck-typed stand-in for `Agent`, with `judge_cached`/`judge_run` themselves
   monkeypatched to scripted fakes — the same idea as browser-use's own `FunctionModel` (see its
   `AGENTS.md`), one level up: instead of faking the agent's model, this fakes the judge's model.
+  It also covers the browser-use version guard (refuses to patch an unrecognized version).
+- `tests/test_split_agent_only.py` covers the agent-vs-judge cost/usage split directly: the judge
+  provably contributing zero (disabled/skipped) vs. the judge having run but its cost being
+  unrecoverable — the latter must report "unknown," never silently equal the total.
 - `tests/test_eval_entrypoint.py` runs `eval.main()` end to end with an injected fake `Agent`
   class and a fake `llm`, proving the CLI wiring (argument parsing, starting the fixture server,
   calling `verify()`, printing the table, the exit code) works — `make eval`'s actual entry point,
@@ -203,8 +220,8 @@ only its two model-calling dependencies. A live `make eval` run is what exercise
 
 ```
 fixtures/            5 self-contained HTML fixtures + server.py (static files + JSON report endpoint)
-verify/              one deterministic checker per fixture, base.py's verify() dispatches + falls back to the judge
+verify/              one deterministic checker per fixture; base.py's verify() dispatches and classifies a missing report as infra_error, never a judge hand-off
 judge_diagnostics.py local shim recovering judge outcome/path/usage/cost before browser-use merges them (#6641)
 eval.py              `make eval`'s entry point: classify_finish() (#6638) lives here too
-tests/               5 fixture regression tests + server + judge_diagnostics + eval entrypoint tests
+tests/               5 fixture regression tests + server + judge_diagnostics + eval entrypoint + agent/judge cost split tests
 ```

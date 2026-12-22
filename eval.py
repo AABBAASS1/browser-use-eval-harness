@@ -1,6 +1,8 @@
-"""`make eval`'s entry point: run every fixture against a real browser-use Agent, verify each
-run deterministically first (verify/), falling back to the agent's own LLM judge only when the
-deterministic check can't settle it, and print one table.
+"""`make eval`'s entry point: run every fixture against a real browser-use Agent, verify each run
+with verify/'s deterministic checks, and print one table. Agent(judge=True) is browser-use's own
+default, so its built-in judge always runs as part of Agent.run() regardless of what verify()
+later decides (see verify/base.py's module docstring for the corrected claim about this and why
+a missing fixture report is never handed to the judge for a decision).
 
 Needs a real provider key (OPENAI_API_KEY, ANTHROPIC_API_KEY, or GOOGLE_API_KEY/GEMINI_API_KEY) —
 see README.md and .env.example. The test suite does not call resolve_llm_from_env() or launch a
@@ -88,8 +90,17 @@ class RunRecord:
 	duration_s: float
 	status: str
 	error: str | None
-	finish_reason: str
-	agent_usage: dict[str, int]
+	# Named _inferred, not finish_reason: classify_finish() infers this from public fields the
+	# API exposes today, not from a dedicated field browser-use provides (issue #6638). See its
+	# docstring for the one documented case this cannot tell apart from a genuine natural finish.
+	finish_reason_inferred: str
+	# None (not a number) when the judge ran but this harness's shim failed to capture its
+	# cost/usage separately (judge.outcome in ('succeeded', 'failed') with judge.cost_usd is
+	# None) — an unknown amount of judge cost/usage is baked into result.usage/result.cost_usd
+	# with no way to subtract it out. Treating that as zero would report a precise-looking number
+	# that is false. 0 is only safe when the judge provably contributed nothing at all
+	# (outcome in ('disabled', 'skipped')).
+	agent_usage: dict[str, int] | None
 	agent_cost_usd: float | None
 	total_usage: dict[str, int]
 	total_cost_usd: float | None
@@ -99,6 +110,23 @@ class RunRecord:
 	# decoy.html currently reports this key); None when it didn't (every other fixture, or no
 	# report arrived at all).
 	decoy_clicked: bool | None
+
+
+def split_agent_only(
+	total_usage: dict[str, int], total_cost_usd: float | None, judge: JudgeDiagnostics
+) -> tuple[dict[str, int] | None, float | None]:
+	"""(agent_usage, agent_cost_usd): the agent's own figures with the judge's contribution
+	(issue #6641) subtracted out — or (None, None) when that contribution is not actually known.
+	judge.cost_usd/usage being empty means "the judge contributed zero" only when the judge
+	provably didn't run (outcome in ('disabled', 'skipped')); if it ran and this harness's shim
+	simply failed to capture its cost, the true agent-only figure is unknown, not equal to the
+	total — reporting it as equal would be a precise-looking number that is false."""
+	judge_contribution_known = judge.outcome in ('disabled', 'skipped') or judge.cost_usd is not None
+	if not judge_contribution_known:
+		return None, None
+	agent_usage = {k: total_usage.get(k, 0) - judge.usage.get(k, 0) for k in total_usage}
+	agent_cost_usd = None if total_cost_usd is None else total_cost_usd - (judge.cost_usd or 0.0)
+	return agent_usage, agent_cost_usd
 
 
 def run_one(
@@ -119,11 +147,7 @@ def run_one(
 	report = server.report(fixture.id)
 	verdict = verify(fixture.id, report, result.judgement)
 	judge = judge_rec.last or _NO_JUDGE_DIAGNOSTICS
-	# result.usage / result.cost_usd are the agent's own steps *plus* the judge (issue #6641);
-	# subtracting what judge_diagnostics captured separately recovers the agent-only figures that
-	# AgentHistoryList itself cannot currently tell apart from the total.
-	agent_usage = {k: result.usage.get(k, 0) - judge.usage.get(k, 0) for k in result.usage}
-	agent_cost_usd = None if result.cost_usd is None else result.cost_usd - (judge.cost_usd or 0.0)
+	agent_usage, agent_cost_usd = split_agent_only(result.usage, result.cost_usd, judge)
 	return RunRecord(
 		fixture=fixture.id,
 		success=verdict.success,
@@ -133,7 +157,7 @@ def run_one(
 		duration_s=result.duration_s,
 		status=result.status,
 		error=result.error,
-		finish_reason=classify_finish(result, max_steps, timeout),
+		finish_reason_inferred=classify_finish(result, max_steps, timeout),
 		agent_usage=agent_usage,
 		agent_cost_usd=agent_cost_usd,
 		total_usage=dict(result.usage),
@@ -155,11 +179,11 @@ def _fmt_latency(duration_s: float) -> str:
 	return f'{duration_s:.1f}s'
 
 
-def _fmt_tokens(usage: dict[str, int]) -> str:
+def _fmt_tokens(usage: dict[str, int] | None) -> str:
 	# Usage keys are 'input'/'output'/'cache_read'/'cache_write'/'requests' (browser_use 1.0's
 	# Usage dict, see agent/views.py) — total tokens is input + output, per its own ALTERNATIVES
-	# guidance for the removed 0.x `total_tokens` attribute.
-	return str(usage.get('input', 0) + usage.get('output', 0))
+	# guidance for the removed 0.x `total_tokens` attribute. None means unknown (see RunRecord).
+	return 'n/a' if usage is None else str(usage.get('input', 0) + usage.get('output', 0))
 
 
 def print_table(records: list[RunRecord], *, out=sys.stdout) -> None:
@@ -174,7 +198,7 @@ def print_table(records: list[RunRecord], *, out=sys.stdout) -> None:
 		'fixture',
 		'success',
 		'steps',
-		'finish',
+		'finish*',
 		'latency',
 		'agent cost',
 		'total cost',
@@ -188,7 +212,7 @@ def print_table(records: list[RunRecord], *, out=sys.stdout) -> None:
 			r.fixture,
 			'yes' if r.success else 'no',
 			str(r.steps),
-			r.finish_reason,
+			r.finish_reason_inferred,
 			_fmt_latency(r.duration_s),
 			_fmt_cost(r.agent_cost_usd),
 			_fmt_cost(r.total_cost_usd),
@@ -205,6 +229,12 @@ def print_table(records: list[RunRecord], *, out=sys.stdout) -> None:
 	print(line(['-' * w for w in widths]), file=out)
 	for row in rows:
 		print(line(row), file=out)
+	print(
+		"* finish: inferred from public fields (steps/duration vs budget), not a dedicated field "
+		'browser-use exposes — see classify_finish() for the one documented case this cannot tell '
+		'apart from a genuine natural finish.',
+		file=out,
+	)
 
 
 def main(

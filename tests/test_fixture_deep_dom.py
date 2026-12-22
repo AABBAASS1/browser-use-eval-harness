@@ -16,10 +16,11 @@ def test_clicking_a_decoy_fails():
 	assert verify('deep_dom', report, judgement=None).success is False
 
 
-def test_no_report_falls_back_to_the_judge():
+def test_no_report_is_an_infra_error_even_if_the_judge_says_success():
 	class Judgement:
 		success = True
 
 	result = verify('deep_dom', None, judgement=Judgement())
-	assert result.success is True
-	assert result.used_judge is True
+	assert result.success is False
+	assert result.used_judge is False
+	assert result.outcome == 'infra_error'

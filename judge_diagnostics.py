@@ -1,71 +1,47 @@
-"""Local instrumentation shim for browser_use.agent.service.Agent._judge().
+"""Local instrumentation shim for browser_use.agent.service.Agent._judge() — a local observability
+layer, not an upstream change. It wraps that one method for the lifetime of a `with
+JudgeDiagnosticsRecorder():` block in this process only, to observe what already happens, and
+restores the original method on exit.
 
-THIS IS A LOCAL OBSERVABILITY LAYER, NOT AN UPSTREAM CHANGE. It is not merged into browser-use
-and does not propose to be; it monkeypatches one method for the lifetime of a `with
-JudgeDiagnosticsRecorder():` block in *this process only*, purely to observe what already
-happens, and restores the original method on exit. It never changes what Agent.run() returns or
-how result.usage / result.cost_usd are computed — see "non-invasiveness" below.
+Why — issue #6641 (https://github.com/browser-use/browser-use/issues/6641): Agent._judge()
+(browser_use/agent/service.py, ~line 638 as of 1.0.12) runs one more LLM request after an agent's
+own run to judge task success, then merges that request's tokens/cost straight into the same
+totals the agent's own steps produced. After that merge there is no public field saying how much
+of either total the judge call was responsible for, or which of its two internal paths ran:
+judge_cached() (appends to the run's own cached prefix — cheap) or judge_run() (a brand-new
+uncached request — an order of magnitude more expensive), tried in that order.
 
-Why this exists — browser-use issue #6641 (https://github.com/browser-use/browser-use/issues/6641):
-Agent._judge() (browser_use/agent/service.py, ~line 638 as of browser-use 1.0.12) runs one more
-LLM request after an agent's own run to judge whether the task succeeded, then merges that
-request's tokens and cost straight into the same totals the agent's own steps produced:
+What this captures, per run, before the merge happens:
 
-	for key, n in usage.items():
-		result.usage[key] = result.usage.get(key, 0) + n
-	result.cost_usd = None if result.cost_usd is None or cost is None else result.cost_usd + cost
-
-After that merge, result.usage and result.cost_usd are indistinguishable sums: there is no public
-field on AgentHistoryList that says how much of either figure the judge call itself was
-responsible for, and no field at all for *which* judge path ran. (Agent._judge already keeps a
-private `self._judge_cost` "for telemetry", which hints the authors feel this gap too, but it is
-an undocumented, process-internal attribute, not part of AgentHistoryList, and it carries no
-usage breakdown or path information.) Two internal paths exist:
-
-  - judge_cached(): the judge's turn is appended to the run's own already-sent messages, so the
-	provider reads the run's prefix from its prompt cache and bills it as cached input (cheap).
-  - judge_run(): a brand-new, uncached request with the full trace as the prompt (expensive).
-
-_judge() tries judge_cached() first and falls back to judge_run() only if judge_cached() returns
-no usable judgement (a tool call, an answer that didn't fit the schema, or an error). Which path
-actually ran changes the judge's own cost by an order of magnitude, and that information has
-nowhere to go once usage/cost are merged.
-
-What this shim captures, per run, into a JudgeDiagnostics record — BEFORE the merge happens:
-
-	outcome    'disabled'  Agent(judge=False): _judge() returns immediately, nothing ran.
-	           'skipped'   judge=True but this run had no steps, or failed before building a
-	                       model agent, so _judge()'s own guard clause returned without judging.
+	outcome    'disabled'  Agent(judge=False): _judge() returned immediately, nothing ran.
+	           'skipped'   judge=True but no steps, or no model agent was built.
 	           'succeeded' the judge produced a verdict (result.judgement is not None).
-	           'failed'    the judge ran but produced no verdict (both judge_cached and
-	                       judge_run failed, timed out, or didn't fit the schema).
+	           'failed'    the judge ran but produced no verdict (both paths failed or didn't fit
+	                       the schema).
 	path       'cached' | 'separate' | 'cached_then_separate' | None (disabled/skipped/no messages)
 	usage      {'input', 'output', 'cache_read', 'cache_write', 'requests'} for the judge's own
-	           request(s) alone — computed with browser-use's own usage_and_cost() on exactly the
-	           messages the judge's request(s) produced, the same inputs Agent._judge() itself
-	           feeds to usage_and_cost() right before the merge.
-	cost_usd   float | None, same scope as usage: the judge's own request(s) alone.
+	           request(s) alone, via browser-use's own usage_and_cost() on exactly the messages
+	           Agent._judge() itself would feed it right before the merge.
+	cost_usd   float | None, same scope as usage.
 
-Non-invasiveness: this shim never calls, replaces, or mutates result.usage / result.cost_usd /
-result.judgement. It wraps Agent._judge so the *original, unmodified* method body still runs in
-full and still performs the exact same merge it always did; the shim only peeks at what
-judge_cached()/judge_run() returned, on the side, by temporarily substituting spy functions for
-the two module-level names (`browser_use.agent.service.judge_cached` /
-`browser_use.agent.service.judge_run`) that the original method's code looks up by name on each
-call — and restores them immediately after, inside a `finally`, even if the original method raises.
-Nothing downstream of Agent.run() can tell the shim was installed.
+Non-invasiveness: the original, unmodified _judge() body still runs in full and still performs
+the same merge it always did. The shim only peeks at what judge_cached()/judge_run() returned, by
+temporarily substituting spy functions for those two module-level names — the names Agent._judge
+looks up by name on each call — and restores them in a `finally`, even if _judge() raises.
+Nothing downstream of Agent.run() can tell the shim was installed; see
+test_non_invasive_merge_matches_unwrapped_judge for the test proving it.
 
-Scope and limits (documented honestly, not glossed over):
-  - The monkeypatch is global (it replaces class/module attributes, not per-instance state), so
-    it assumes Agent.run() calls needing diagnostics happen one at a time in this process. eval.py
-    runs fixtures sequentially for exactly this reason. Concurrent Agent.run() calls under one
-    recorder would interleave which call each wrapped judge_cached/judge_run invocation belongs
-    to and is out of scope for this harness.
-  - This targets browser-use 1.0's Agent._judge(), which is explicitly bound to the two module
-    functions at import time inside browser_use/agent/service.py — not browser_use.agent.judge's
-    own copies of those names, which service.py no longer looks up once imported. If a future
-    browser-use release renames or restructures this, JudgeDiagnosticsRecorder.start() will raise
-    AttributeError immediately rather than silently capturing nothing.
+Scope and limits:
+  - The patch is global (class/module attributes, not per-instance state): it assumes one
+    Agent.run() needing diagnostics at a time in this process. eval.py runs fixtures sequentially
+    for exactly this reason; concurrent runs under one recorder would interleave which call each
+    wrapped judge_cached/judge_run invocation belongs to.
+  - Targets browser-use 1.0's Agent._judge(), bound to judge_cached/judge_run at import time in
+    service.py — not browser_use.agent.judge's own copies, which service.py never looks up once
+    imported. start() checks browser_use.__version__ against _SUPPORTED_MAJOR_MINOR before
+    touching anything, and raises UnsupportedBrowserUseVersion naming the installed version
+    rather than silently patching one this was never checked against. If judge_cached/judge_run
+    themselves moved within a supported version, start() raises AttributeError instead.
 """
 
 from __future__ import annotations
@@ -74,7 +50,16 @@ import importlib
 from dataclasses import dataclass
 from typing import Any, Literal, Self
 
-__all__ = ['JudgeDiagnostics', 'JudgeDiagnosticsRecorder']
+# browser-use 1.0.12 is what this shim was written and verified against (see module docstring).
+# A different major.minor may have moved or restructured Agent._judge / judge_cached / judge_run
+# without this shim's knowledge; refuse to guess rather than silently patch the wrong thing.
+_SUPPORTED_MAJOR_MINOR = (1, 0)
+
+
+class UnsupportedBrowserUseVersion(RuntimeError):
+	pass
+
+__all__ = ['JudgeDiagnostics', 'JudgeDiagnosticsRecorder', 'UnsupportedBrowserUseVersion']
 
 Outcome = Literal['disabled', 'skipped', 'succeeded', 'failed']
 Path = Literal['cached', 'separate', 'cached_then_separate']
@@ -90,6 +75,28 @@ class JudgeDiagnostics:
 
 def _empty(outcome: Outcome) -> JudgeDiagnostics:
 	return JudgeDiagnostics(outcome=outcome, path=None, usage={}, cost_usd=None)
+
+
+def _check_browser_use_version() -> None:
+	browser_use = importlib.import_module('browser_use')
+	version = getattr(browser_use, '__version__', None)
+	if version is None:
+		raise UnsupportedBrowserUseVersion(
+			'installed browser-use exposes no __version__; refusing to patch Agent._judge without '
+			'knowing which version this is (see judge_diagnostics.py module docstring)'
+		)
+	try:
+		major, minor = (int(p) for p in version.split('.')[:2])
+	except ValueError:
+		raise UnsupportedBrowserUseVersion(f'could not parse browser-use version {version!r}') from None
+	if (major, minor) != _SUPPORTED_MAJOR_MINOR:
+		raise UnsupportedBrowserUseVersion(
+			f'browser-use {version} is installed; this shim was written and verified against '
+			f'{_SUPPORTED_MAJOR_MINOR[0]}.{_SUPPORTED_MAJOR_MINOR[1]}.x only. Agent._judge, '
+			'judge_cached and judge_run may have moved or changed meaning since. Update '
+			'_SUPPORTED_MAJOR_MINOR in judge_diagnostics.py only after re-reading '
+			'browser_use/agent/service.py against the new version.'
+		)
 
 
 class JudgeDiagnosticsRecorder:
@@ -114,6 +121,7 @@ class JudgeDiagnosticsRecorder:
 	def start(self) -> None:
 		if self._original_judge is not None:
 			raise RuntimeError('JudgeDiagnosticsRecorder is already recording')
+		_check_browser_use_version()
 		service = importlib.import_module('browser_use.agent.service')
 		original_judge = service.Agent._judge
 		recorder = self

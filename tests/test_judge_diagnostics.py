@@ -6,13 +6,14 @@ the agent's)."""
 
 from __future__ import annotations
 
+import pytest
 from browser_use.agent import service
 from browser_use.agent.judge import Judgement
 from browser_use.agent.views import AgentHistoryList
 from pydantic_ai.messages import ModelResponse, TextPart
 from pydantic_ai.usage import RequestUsage
 
-from judge_diagnostics import JudgeDiagnosticsRecorder
+from judge_diagnostics import JudgeDiagnosticsRecorder, UnsupportedBrowserUseVersion
 
 
 class FakeAgent:
@@ -185,9 +186,31 @@ async def test_double_start_raises():
 	rec = JudgeDiagnosticsRecorder()
 	rec.start()
 	try:
-		import pytest
-
 		with pytest.raises(RuntimeError):
 			rec.start()
 	finally:
 		rec.stop()
+
+
+def test_start_refuses_an_unrecognized_browser_use_version(monkeypatch):
+	import browser_use
+
+	monkeypatch.setattr(browser_use, '__version__', '2.3.0', raising=False)
+	rec = JudgeDiagnosticsRecorder()
+	with pytest.raises(UnsupportedBrowserUseVersion, match='2.3.0'):
+		rec.start()
+	assert rec._original_judge is None  # must not have patched anything before raising
+
+
+def test_check_browser_use_version_refuses_a_missing_version_string(monkeypatch):
+	import judge_diagnostics
+	from judge_diagnostics import _check_browser_use_version
+
+	class _FakeModule:
+		pass  # no __version__ at all; exercises the getattr(..., None) branch directly
+
+	monkeypatch.setattr(
+		judge_diagnostics.importlib, 'import_module', lambda name: _FakeModule() if name == 'browser_use' else None
+	)
+	with pytest.raises(UnsupportedBrowserUseVersion, match='__version__'):
+		_check_browser_use_version()
