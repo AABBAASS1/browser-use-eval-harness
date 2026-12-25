@@ -47,6 +47,17 @@ def test_hitting_the_step_budget_but_still_succeeding_is_natural():
 	assert classify_finish(result, max_steps=4, timeout=20) == 'natural'
 
 
+def test_stopping_well_under_budget_without_success_is_still_natural():
+	# Real case from a live `make eval` run (not hypothetical): openai/gpt-4o-mini hit a provider
+	# timeout mid-run ("no answer within 1.9s; asking again") and gave up after only 2 of a
+	# 4-step budget. classify_finish() has no way to see that from AgentHistoryList's public
+	# fields alone, so this is correctly 'natural' by this function's actual definition ("not
+	# forced by the step/time budget") — see classify_finish()'s Caveat 2. The label does not
+	# claim the agent concluded cleanly, only that our budget didn't force it.
+	result = _result(status='completed', steps=2, duration_s=12.6, success=False)
+	assert classify_finish(result, max_steps=4, timeout=20) == 'natural'
+
+
 def test_timeout_status_is_budget_forced():
 	result = _result(status='timeout', steps=1, duration_s=20.0, success=None)
 	assert classify_finish(result, max_steps=4, timeout=20) == 'budget_forced'

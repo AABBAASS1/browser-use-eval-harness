@@ -84,11 +84,22 @@ def classify_finish(result: AgentHistoryList, max_steps: int, timeout: float) ->
 	reported the result as a clean success. status in ('max_steps', 'timeout') means even the
 	forced delivery turn didn't produce anything; that is unambiguously budget-forced too.
 
-	Caveat: a run that lands exactly at the step/time budget with result.success is True is
+	Caveat 1: a run that lands exactly at the step/time budget with result.success is True is
 	classified 'natural' by the logic below, but it is genuinely indistinguishable — from this
 	public AgentHistoryList alone — from a budget-forced run whose forced final turn hallucinated
 	a self-reported success; the real budget_hit field that would tell the two apart is
-	session-internal, not part of the public API."""
+	session-internal, not part of the public API.
+
+	Caveat 2, found in a live make eval run (not hypothetical): a run can also stop well *under*
+	budget without succeeding, for a reason this function has no way to see — e.g. a provider
+	timeout mid-run causing the agent to give up early (steps=2 of a 4-step budget, status is
+	still 'completed'). That is still labeled 'natural' here, correctly by this function's actual
+	definition (it only means "not forced by hitting the step/time budget"), but a reader should
+	not take 'natural' to mean "completed cleanly" or "the agent's own deliberate conclusion" —
+	only AgentHistoryList's public fields decide the label, and they cannot distinguish "chose to
+	stop" from "was derailed and stopped." Only the full run log would show that; this harness
+	does not currently capture or expose logs per run (see judge_diagnostics.py and this module
+	for what it does capture)."""
 	if result.status in ('max_steps', 'timeout'):
 		return 'budget_forced'
 	if result.status != 'completed':
