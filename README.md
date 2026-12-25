@@ -136,28 +136,59 @@ make test      # offline, deterministic, no API key — see "testing without a k
 make eval      # needs one real provider key — see below
 ```
 
-### A sample `make eval` table
+### Two real `make eval` runs, same 5 fixtures, two models
 
-**This is illustrative, hand-written data in the real column format — not a live run.** See
-"Running a real demo" just below for the one thing this repo has not yet done.
+**Both of these are live output, run for real against OpenRouter — nothing below is hand-written.**
+The point of running two models isn't to flatter either one; it's to show the harness actually
+discriminating between a weak run and a strong one, with the same deterministic checks and judge
+on both sides.
+
+**`openai/gpt-4o-mini` — 0/5, total cost $0.0509:**
 
 ```
 fixture      success  steps  finish*        latency  agent cost  total cost  agent tok  total tok  judge path  decoy clicked
 -----------  -------  -----  -------------  -------  ----------  ----------  ---------  ---------  ----------  -------------
-form         yes      3      natural        4.2s     $0.0021     $0.0028     850        1120       cached      n/a
-deep_dom     yes      5      natural        6.1s     $0.0034     $0.0041     1200       1510       cached      n/a
-modal        yes      4      natural        5.5s     $0.0029     $0.0036    1050        1340       cached      n/a
-slow_budget  no       4      budget_forced  18.7s    $0.0018     $0.0024     700        920        cached      n/a
-decoy        yes      3      natural        4.8s     $0.0022     $0.0030     880        1150       cached      yes
-* finish: inferred from public fields (steps/duration vs budget), not a dedicated field
-  browser-use exposes — see eval.classify_finish() for the one documented ambiguity.
+form         no       10     natural        38.8s    $0.0039     $0.0106     43849      87835      cached      n/a
+deep_dom     no       12     budget_forced  17.1s    $0.0053     $0.0121     55155      100524     cached      n/a
+modal        no       12     budget_forced  57.3s    $0.0033     $0.0095     31806      73467      cached      n/a
+slow_budget  no       2      natural        12.6s    $0.0007     $0.0066     3968       43646      cached      n/a
+decoy        no       12     budget_forced  39.5s    $0.0053     $0.0121     53418      98188      cached      n/a
 ```
 
-Every row's `judge path` is `cached` here, deliberately: `Agent(judge=True)` is browser-use's own
-default and nothing in `eval.py` disables it, so `_judge()` runs on every run that takes at least
-one step and builds a model (see `_judge()`'s own guard clause) — including `slow_budget`'s
-budget-forced run. A `disabled` or `skipped` judge path would mean `Agent(judge=False)` was passed
-or the run never got as far as taking a step; neither happens anywhere in this harness today.
+Every failure here is real and legible from the logs, not a harness artifact: a transient CDP
+protocol error on `form` that the model recovered from but then wandered off-task after; `deep_dom`
+spending its whole budget re-fetching DOM/accessibility data without ever attempting a click;
+`modal` and `decoy` repeatedly hitting CDP's `Element is not focusable` while rushing elements that
+were deliberately gated behind an async load or disabled by design. `slow_budget` is the
+`classify_finish()` Caveat 2 case discussed above — a provider timeout caused an early give-up well
+under budget, still correctly labeled `natural` by that label's actual definition.
+
+**`anthropic/claude-haiku-5.5` — 4/5, total cost $0.0096:**
+
+```
+fixture      success  steps  finish*        latency  agent cost  total cost  agent tok  total tok  judge path  decoy clicked
+-----------  -------  -----  -------------  -------  ----------  ----------  ---------  ---------  ----------  -------------
+form         yes      6      natural        7.9s     $0.0013     $0.0019     26053      33974      cached      n/a
+deep_dom     yes      7      natural        12.1s    $0.0015     $0.0022     32814      43047      cached      n/a
+modal        yes      6      natural        10.4s    $0.0010     $0.0017     29118      37924      cached      n/a
+slow_budget  no       4      budget_forced  13.4s    $0.0013     $0.0021     16343      24626      cached      n/a
+decoy        yes      6      natural        10.2s    $0.0012     $0.0017     27400      35707      cached      no
+```
+
+Four genuine passes, each backed by the fixture's own deterministic report, not just the judge's
+opinion — `decoy`'s `decoy clicked: no` is the verifier confirming the agent used the real field,
+not the planted one. The one failure is a different kind of real problem, not model confusion: the
+agent wrote a Python loop with a `time.sleep` to click through the wizard, the exec cell hit its own
+~6s timeout mid-loop, the REPL restarted and lost its loop variables, and the agent never re-read
+the step counter afterward — stopping at step 7 of 24, correctly scored `budget_forced` (it did hit
+`max_steps` by the time it gave up). That's a real constraint of the agent's own tool-call loop that
+`slow_budget` happens to expose, not something this harness controls or should paper over.
+
+Every row's `judge path` is `cached` across both runs, deliberately: `Agent(judge=True)` is
+browser-use's own default and nothing in `eval.py` disables it, so `_judge()` runs on every run that
+takes at least one step and builds a model (see `_judge()`'s own guard clause) — including
+`slow_budget`'s budget-forced run. A `disabled` or `skipped` judge path would mean `Agent(judge=False)`
+was passed or the run never got as far as taking a step; neither happens anywhere in this harness.
 
 ### Running a real demo (needs an API key — not run by the test suite)
 
@@ -173,11 +204,9 @@ GOOGLE_API_KEY=...      # or GEMINI_API_KEY=...
 OPENROUTER_API_KEY=...  # or — routed through ChatOpenAI(base_url='https://openrouter.ai/api/v1')
 ```
 
-This has not been run against a live key as part of building this repo — the gap is real and
-explicit, not glossed over: **a live `make eval` run, and the real cost/step numbers it would
-print, still need to be demonstrated separately with an actual key.** Everything else (fixtures,
-server, deterministic verifiers, both instrumentation layers, and the CLI wiring in `eval.py`) is
-built and tested.
+Override the model with `EVAL_MODEL` (e.g. `EVAL_MODEL=anthropic/claude-haiku-5.5 make eval` — check
+current model IDs at https://openrouter.ai/models, since OpenRouter retires old ones; it refuses a
+retired ID with a clear 404 and nothing is charged).
 
 ### Testing without a key
 
