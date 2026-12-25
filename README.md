@@ -163,12 +163,14 @@ or the run never got as far as taking a step; neither happens anywhere in this h
 
 `make eval` builds an `Agent` against a real LLM and a real (local, headless) Chromium browser.
 Set exactly one of these in `.env` (copy `.env.example`) or your shell — browser-use bundles
-OpenAI, Anthropic and Google support, so `eval.py` never hardcodes a provider:
+OpenAI, Anthropic and Google support directly, plus any OpenAI-compatible server via
+`ChatOpenAI(base_url=...)` (OpenRouter), so `eval.py` never hardcodes a provider:
 
 ```
 OPENAI_API_KEY=...      # or
 ANTHROPIC_API_KEY=...   # or
 GOOGLE_API_KEY=...      # or GEMINI_API_KEY=...
+OPENROUTER_API_KEY=...  # or — routed through ChatOpenAI(base_url='https://openrouter.ai/api/v1')
 ```
 
 This has not been run against a live key as part of building this repo — the gap is real and

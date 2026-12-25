@@ -4,9 +4,10 @@ default, so its built-in judge always runs as part of Agent.run() regardless of 
 later decides (see verify/base.py's module docstring for the corrected claim about this and why
 a missing fixture report is never handed to the judge for a decision).
 
-Needs a real provider key (OPENAI_API_KEY, ANTHROPIC_API_KEY, or GOOGLE_API_KEY/GEMINI_API_KEY) —
-see README.md and .env.example. The test suite does not call resolve_llm_from_env() or launch a
-real browser; see tests/ and the README for how it stays offline.
+Needs a real provider key (OPENAI_API_KEY, ANTHROPIC_API_KEY, GOOGLE_API_KEY/GEMINI_API_KEY, or
+OPENROUTER_API_KEY) — see README.md and .env.example. The test suite does not call
+resolve_llm_from_env() or launch a real browser; see tests/ and the README for how it stays
+offline.
 """
 
 from __future__ import annotations
@@ -34,9 +35,14 @@ TIGHT_BUDGETS: dict[str, dict[str, float]] = {'slow_budget': {'max_steps': 4, 't
 _NO_JUDGE_DIAGNOSTICS = JudgeDiagnostics(outcome='disabled', path=None, usage={}, cost_usd=None)
 
 
+_OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1'
+
+
 def resolve_llm_from_env() -> Any:
 	"""Pick a provider by whichever key is already set in the environment; never hardcode one
-	(browser-use bundles OpenAI, Anthropic and Google support, so any of the three just works)."""
+	(browser-use bundles OpenAI, Anthropic and Google support directly, plus any OpenAI-compatible
+	server via ChatOpenAI(base_url=...) — which is how OpenRouter is reached below; any of the
+	four just works)."""
 	model = os.environ.get('EVAL_MODEL')
 	if os.environ.get('OPENAI_API_KEY'):
 		from browser_use import ChatOpenAI
@@ -50,10 +56,21 @@ def resolve_llm_from_env() -> Any:
 		from browser_use import ChatGoogle
 
 		return ChatGoogle(model=model or 'gemini-2.0-flash')
+	if os.environ.get('OPENROUTER_API_KEY'):
+		from browser_use import ChatOpenAI
+
+		# browser-use special-cases this exact base_url (openrouter.ai hostname) to route through
+		# pydantic_ai's dedicated OpenRouterModel instead of a plain OpenAI-compatible call, which
+		# is what lets Claude models reached this way still get real prompt-cache billing.
+		return ChatOpenAI(
+			model=model or 'openai/gpt-4o-mini',
+			api_key=os.environ['OPENROUTER_API_KEY'],
+			base_url=_OPENROUTER_BASE_URL,
+		)
 	raise RuntimeError(
-		'No LLM provider key found. Set one of OPENAI_API_KEY, ANTHROPIC_API_KEY or '
-		'GOOGLE_API_KEY/GEMINI_API_KEY (see .env.example) to run `make eval` against a real model. '
-		'`make test` does not need one — see README.md.'
+		'No LLM provider key found. Set one of OPENAI_API_KEY, ANTHROPIC_API_KEY, '
+		'GOOGLE_API_KEY/GEMINI_API_KEY, or OPENROUTER_API_KEY (see .env.example) to run `make eval` '
+		'against a real model. `make test` does not need one — see README.md.'
 	)
 
 
